@@ -115,10 +115,10 @@
     "_comment11": "Tier -> OpenAI model and reasoning effort. Slugs verified against",
     "_comment12": "~/.codex/models_cache.json on 2026-09-16.",
     "byTier": {
-      "haiku":  { "model": "gpt-5.6-sol",   "effort": "low" },
-      "sonnet": { "model": "gpt-5.6-terra", "effort": "medium" },
-      "opus":   { "model": "gpt-5.6-terra", "effort": "high" },
-      "fable":  { "model": "gpt-6-astra",   "effort": "medium" }
+      "haiku":  { "model": "gpt-6-luna",   "effort": "low" },
+      "sonnet": { "model": "gpt-6.2-sol", "effort": "medium" },
+      "opus":   { "model": "gpt-6.3-astra", "effort": "high" },
+      "fable":  { "model": "gpt-6.3-astra",   "effort": "medium" }
     },
     "_comment13": "Tiers that offload AUTOMATICALLY, with no [gpt] tag. Empty means the tag is",
     "_comment14": "the only route in — the mechanism is live but nothing moves to OpenAI until",
@@ -170,7 +170,8 @@
       }
     },
     "usageSpill": {
-      "enabled": true,
+      "_comment": "Off 2027-01-01: 0 of 8 automatic spills did the task (read-only sandbox); each was re-run on Claude. The manual [agy] tag is unaffected.",
+      "enabled": false,
       "pool": "thirdparty",
       "fiveHourPct": 80,
       "sevenDayPct": 95,

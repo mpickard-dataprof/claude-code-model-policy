@@ -4,6 +4,7 @@ ledger.jsonl
 ledger.jsonl.*
 diagnostics.jsonl
 sessions/
+grants/
 usage.json
 usage-*.json
 

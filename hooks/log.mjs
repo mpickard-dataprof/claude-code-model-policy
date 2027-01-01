@@ -37,7 +37,22 @@ const GIVE_UP = [
   /\bno (results|matches) found\b/i,
   /\bI don'?t have (enough|access)\b/i,
   /\binsufficient (context|information)\b/i,
+  // Relay and hand-back phrasing. A worker that refuses still exits 0, so the
+  // wrapper's ok:true is not evidence that the task was done.
+  /\bOFFLOAD FAILED\b/,
+  /^\W*(BLOCKED|NOT DONE|NOT REVIEWED)\b/,
+  /\b(verdict|status|result)\W{1,6}(BLOCKED|INCOMPLETE|FAILED|NOT (REVIEWED|DONE|COMPLETED?))\b/i,
+  /\b(did not|didn'?t|could not|couldn'?t) (do|run|perform|complete|finish) (any of )?(this|the) (task|review|work|checks)\b/i,
+  /\bblocked by (the|my) (rules|constraints|environment)\b/i,
 ];
+
+// Agents state their outcome first. Scanning a whole long report instead matches
+// incidental findings ("could not find a caller") and reads success as failure.
+const OUTCOME_CHARS = 1500;
+
+// Tools an agent uses to deliver its result. When it finishes through one of
+// these, SubagentStop's last_assistant_message is usually blank.
+const REPORT_TOOLS = new Set(['SubagentHandback', 'StructuredOutput']);
 
 /**
  * Read a subagent's own transcript for token usage and its opening prompt.
@@ -60,6 +75,7 @@ function readTranscript(path) {
   const out = {
     usage: { input: 0, output: 0, cache_read: 0, cache_write: 0, turns: 0 },
     prompt: null,
+    report: '', // the latest result delivered through a REPORT_TOOLS call
     partial: false,
     // What the agent ACTUALLY ran on. The route entry records only what the hook
     // asked for, which proved insufficient: a spawn once logged `set: haiku`
@@ -92,6 +108,12 @@ function readTranscript(path) {
     return out;
   }
 
+  // One API message is written as several lines (one per content block), each
+  // repeating the same usage. Count it once per message id, latest line wins;
+  // summing lines overstated real spend by almost 2x.
+  const usageById = new Map();
+  let anonymous = 0;
+
   for (const line of raw.split('\n')) {
     if (!line) continue;
     let rec;
@@ -103,12 +125,15 @@ function readTranscript(path) {
     }
 
     const u = rec?.message?.usage;
-    if (u) {
-      out.usage.input += u.input_tokens || 0;
-      out.usage.output += u.output_tokens || 0;
-      out.usage.cache_read += u.cache_read_input_tokens || 0;
-      out.usage.cache_write += u.cache_creation_input_tokens || 0;
-      out.usage.turns += 1;
+    if (u) usageById.set(rec.message.id ?? `anonymous-${anonymous++}`, u);
+
+    if (rec?.type === 'assistant' && Array.isArray(rec.message?.content)) {
+      for (const b of rec.message.content) {
+        if (b?.type !== 'tool_use' || !REPORT_TOOLS.has(b.name)) continue;
+        out.report = typeof b.input?.message === 'string'
+          ? b.input.message
+          : JSON.stringify(b.input ?? '');
+      }
     }
 
     if (out.prompt === null && rec?.type === 'user') {
@@ -126,6 +151,14 @@ function readTranscript(path) {
       }
     }
   }
+
+  for (const u of usageById.values()) {
+    out.usage.input += u.input_tokens || 0;
+    out.usage.output += u.output_tokens || 0;
+    out.usage.cache_read += u.cache_read_input_tokens || 0;
+    out.usage.cache_write += u.cache_creation_input_tokens || 0;
+    out.usage.turns += 1;
+  }
   return out;
 }
 
@@ -134,9 +167,10 @@ async function main() {
   if (!input) return;
 
   const policy = loadPolicy();
-  const last = String(input.last_assistant_message ?? '');
   const agentType = String(input.agent_type ?? '');
-  const { usage, prompt, partial, models } = readTranscript(input.agent_transcript_path);
+  const { usage, prompt, report, partial, models } = readTranscript(input.agent_transcript_path);
+  const message = String(input.last_assistant_message ?? '');
+  const last = message.trim() ? message : report;
 
   // One model in the normal case; more than one means a fallback or a /model
   // change mid-run, which is worth seeing rather than collapsing away.
@@ -191,8 +225,9 @@ async function main() {
     actual_model: ranked[0] ?? null,
     actual_models_all: ranked.length > 1 ? ranked : undefined,
     usage,
+    usage_v: 2, // 2 = counted once per message; rows without it are inflated
     usage_partial: partial, // true = transcript exceeded the read cap, totals understate
-    looks_failed: GIVE_UP.some((re) => re.test(last)),
+    looks_failed: GIVE_UP.some((re) => re.test(last.slice(0, OUTCOME_CHARS))),
     tail: last.slice(-300),
   }, policy?.limits?.ledgerMaxBytes);
 }
