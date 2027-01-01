@@ -42,6 +42,12 @@ trap 'rm -rf "$SANDBOX"' EXIT INT TERM
 export MODEL_POLICY_LEDGER="$SANDBOX/ledger.jsonl"
 export MODEL_POLICY_SESSIONS="$SANDBOX/sessions"
 export MODEL_POLICY_GRANTS="$SANDBOX/grants"
+
+# Codex model names change with every OpenAI release. Read them from the policy
+# so a model bump does not break tests about routing.
+codex_model() { "$NODE" -e 'process.stdout.write(require(process.argv[1]).codex.byTier[process.argv[2]].model)' "$DIR/policy.json" "$1"; }
+CX_HAIKU="$(codex_model haiku)"; CX_SONNET="$(codex_model sonnet)"; CX_OPUS="$(codex_model opus)"
+[ -n "$CX_HAIKU" ] && [ -n "$CX_SONNET" ] && [ -n "$CX_OPUS" ] || { echo "FATAL: policy.json names no Codex models"; exit 2; }
 # $DIR stays the repo (policy.json, hooks); $SESS/$LEDG are the sandbox.
 SESS="$SANDBOX/sessions"
 LEDG="$SANDBOX/ledger.jsonl"
@@ -580,13 +586,13 @@ CXTAG='"subagent_type":"general-purpose","description":"[gpt] review the parser"
 redirect  "[gpt] swaps the type for the relay"     codex       "$(agent $S_CX "$CXTAG")"
 check     "...and the relay runs on haiku"         haiku       "$(agent $S_CX "$CXTAG")"
 grepfield "...carrying a CODEX-OFFLOAD preamble"   prompt "CODEX-OFFLOAD:"                "$(agent $S_CX "$CXTAG")"
-grepfield "...that names the scored tier's model"  prompt "model: gpt-5.6-terra"          "$(agent $S_CX "$CXTAG")"
+grepfield "...that names the scored tier's model"  prompt "model: $CX_SONNET"          "$(agent $S_CX "$CXTAG")"
 grepfield "...and the original task survives it"   prompt "review the parser for correct" "$(agent $S_CX "$CXTAG")"
 
 # [gpt] wins over [hard], and [hard]'s tier (now opus) picks that tier's OpenAI model.
 BOTH='"subagent_type":"general-purpose","description":"[gpt] [hard] design it","prompt":"design the new schema"'
 redirect  "[gpt] beats [hard]: still the relay"    codex  "$(agent $S_CX "$BOTH")"
-grepfield "...but [hard] picks the opus-tier GPT model"  prompt "model: gpt-5.6-terra" "$(agent $S_CX "$BOTH")"
+grepfield "...but [hard] picks the opus-tier GPT model"  prompt "model: $CX_OPUS" "$(agent $S_CX "$BOTH")"
 
 # The guards. Each of these must stay on Anthropic.
 redirect "no tag + empty autoTiers -> no offload"  general-purpose "$(agent $S_CX '"subagent_type":"general-purpose","description":"d","prompt":"summarise the release notes for me please"')"
@@ -597,7 +603,7 @@ redirect "transcript-recovered session: no offload" general-purpose "$(agent $SE
 # The mechanical tier is excluded by neverAutoTiers even if someone opts it in,
 # because a subprocess round-trip costs more latency than the spawn costs money.
 redirect "[gpt] on a mechanical task still relays" codex "$(agent $S_CX '"subagent_type":"general-purpose","description":"[gpt] find it","prompt":"find the auth config"')"
-grepfield "...on the cheap GPT model"              prompt "model: gpt-5.6-sol" "$(agent $S_CX '"subagent_type":"general-purpose","description":"[gpt] find it","prompt":"find the auth config"')"
+grepfield "...on the cheap GPT model"              prompt "model: $CX_HAIKU" "$(agent $S_CX '"subagent_type":"general-purpose","description":"[gpt] find it","prompt":"find the auth config"')"
 
 # Pairing: the logged hash must match the prompt the subagent actually receives,
 # or SubagentStop can never join an offloaded spawn back to its routing decision.
@@ -608,7 +614,7 @@ assert "offload row records the scored tier" "sonnet" \
   "$("$NODE" -e '
     const l=require("fs").readFileSync(process.argv[1],"utf8").trim().split("\n").map(JSON.parse);
     const r=l.filter(x=>x.offload==="codex").pop(); process.stdout.write(r?.scored_tier??"(none)")' "$LEDG")"
-assert "offload row names the OpenAI model"  "gpt-5.6-terra" \
+assert "offload row names the OpenAI model"  "$CX_SONNET" \
   "$("$NODE" -e '
     const l=require("fs").readFileSync(process.argv[1],"utf8").trim().split("\n").map(JSON.parse);
     const r=l.filter(x=>x.offload==="codex").pop(); process.stdout.write(r?.offload_model??"(none)")' "$LEDG")"
@@ -811,11 +817,11 @@ fi
 # general-purpose resolved to gpt-5.6-terra/high. Same work, weaker worker,
 # clean exit hiding it.
 HARDPROMPT='"subagent_type":"codex","description":"d","prompt":"debug the failing consensus regression and find the root cause"'
-grepfield "direct call scores the task, not the relay" prompt "model: gpt-5.6-terra" "$(agent $S_CX "$HARDPROMPT")"
+grepfield "direct call scores the task, not the relay" prompt "model: $CX_OPUS" "$(agent $S_CX "$HARDPROMPT")"
 grepfield "...at the tier the task earned"             prompt "effort: high"         "$(agent $S_CX "$HARDPROMPT")"
 # The same prompt through the generic path must agree — that is the whole point.
 GENERIC_HARD='"subagent_type":"general-purpose","description":"[gpt] d","prompt":"debug the failing consensus regression and find the root cause"'
-grepfield "...matching the [gpt] route for that task"  prompt "model: gpt-5.6-terra" "$(agent $S_CX "$GENERIC_HARD")"
+grepfield "...matching the [gpt] route for that task"  prompt "model: $CX_OPUS" "$(agent $S_CX "$GENERIC_HARD")"
 grepfield "...including its effort, not just model"    prompt "effort: high"         "$(agent $S_CX "$GENERIC_HARD")"
 
 # [R12] Exercise log.mjs against a real transcript rather than asserting on
@@ -838,6 +844,35 @@ assert "log.mjs joins split text blocks" "$("$NODE" --input-type=module -e '
     const l=require("fs").readFileSync(process.argv[1],"utf8").trim().split("\n").map(x=>JSON.parse(x));
     const r=l.filter(x=>x.event==="complete"&&x.agent_id==="split1").pop();
     process.stdout.write(r?.prompt_sha??"(none)")' "$LEDG")"
+
+# One message split over several lines is one turn, and a result delivered
+# through a hand-back tool must be read when last_assistant_message is blank.
+log_case() { # <agent_id> <last_assistant_message> <handback text> <field>
+  "$NODE" -e '
+    const fs=require("fs"); const [,ts,text]=process.argv;
+    const u=(o)=>({input_tokens:10,output_tokens:o,cache_read_input_tokens:100,cache_creation_input_tokens:1});
+    const row=(id,o,c)=>({type:"assistant",message:{id,model:"claude-haiku-4-5",usage:u(o),content:[c]}});
+    fs.writeFileSync(ts,[
+      {type:"user",message:{content:"go"}},
+      row("m1",7,{type:"text",text:"hi"}), row("m1",7,{type:"tool_use",name:"Bash",input:{}}),
+      row("m2",5,{type:"tool_use",name:"SubagentHandback",input:{message:text}}),
+    ].map(r=>JSON.stringify(r)).join("\n")+"\n");' "$SANDBOX/log-case.jsonl" "$3"
+  "$NODE" -e 'process.stdout.write(JSON.stringify({session_id:process.argv[1],agent_id:process.argv[2],agent_type:"worker",last_assistant_message:process.argv[3],agent_transcript_path:process.argv[4]}))' \
+    "$S_LOG" "$1" "$2" "$SANDBOX/log-case.jsonl" | sh "$RUN" "$LOG" >/dev/null 2>&1
+  "$NODE" -e '
+    const l=require("fs").readFileSync(process.argv[1],"utf8").trim().split("\n").map(x=>JSON.parse(x));
+    const v=l.filter(x=>x.agent_id===process.argv[2]).pop()?.[process.argv[3]];
+    process.stdout.write(typeof v==="object"?JSON.stringify(v):String(v))' "$LEDG" "$1" "$4"
+}
+assert "usage counts each message once" \
+  '{"input":20,"output":12,"cache_read":200,"cache_write":2,"turns":2}' "$(log_case lc1 "" "All done." usage)"
+assert "blank last message falls back to the hand-back" "All done." "$(log_case lc2 "" "All done." tail)"
+assert "a real last message wins over the hand-back"     "Final."    "$(log_case lc3 "Final." "All done." tail)"
+assert "a failed offload in the hand-back is flagged"    "true"  "$(log_case lc4 "" "OFFLOAD FAILED: bwrap exited 1" looks_failed)"
+assert "an ok:true relay that refused is flagged"        "true"  "$(log_case lc5 "" "ok: true. Answer: I couldn't do this task, and I changed nothing." looks_failed)"
+assert "a finished report is not flagged"                "false" "$(log_case lc6 "" "Reviewed. I did not build this. VERDICT: APPROVE" looks_failed)"
+LONG_OK="Done, all tests pass. $(printf 'x%.0s' $(seq 1 1600)) I could not find a caller."
+assert "a late incidental phrase is not a failure"       "false" "$(log_case lc7 "" "$LONG_OK" looks_failed)"
 rm -f "$SESS/$S_LOG.json" "$SESS/$S_LOG.events"
 
 # [R12] Drive the wrapper against a STUB codex so success and failure are
@@ -845,16 +880,16 @@ rm -f "$SESS/$S_LOG.json" "$SESS/$S_LOG.events"
 mkdir -p "$SANDBOX/wraptmp"
 export TMPDIR="$SANDBOX/wraptmp"   # keep wrapper output dirs inside the sandbox
 printf 'please do the thing\n' > "$SANDBOX/stub-task.md"
-out="$(PATH="$STUBDIR:$PATH" bash "$DIR/bin/codex-relay.sh" --task "$SANDBOX/stub-task.md" --model gpt-5.6-sol --effort low 2>&1)"
+out="$(PATH="$STUBDIR:$PATH" bash "$DIR/bin/codex-relay.sh" --task "$SANDBOX/stub-task.md" --model "$CX_HAIKU" --effort low 2>&1)"
 assert "wrapper reports a successful worker run" "true" \
   "$(printf '%s' "$out" | "$NODE" -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(String(JSON.parse(s).ok))}catch{process.stdout.write("BADJSON")}})')"
 assert "...and the answer lands in output_file" "yes" \
   "$(cat "$(printf '%s' "$out" | "$NODE" -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).output_file))')" 2>/dev/null | grep -q '^STUB-ANSWER' && echo yes || echo no)"
 printf 'please FAIL now\n' > "$SANDBOX/stub-fail.md"
-out="$(PATH="$STUBDIR:$PATH" bash "$DIR/bin/codex-relay.sh" --task "$SANDBOX/stub-fail.md" --model gpt-5.6-sol --effort low 2>&1)"
-assert "wrapper passes model/effort/sandbox through" "gpt-5.6-sol|low|read-only" \
+out="$(PATH="$STUBDIR:$PATH" bash "$DIR/bin/codex-relay.sh" --task "$SANDBOX/stub-fail.md" --model "$CX_HAIKU" --effort low 2>&1)"
+assert "wrapper passes model/effort/sandbox through" "$CX_HAIKU|low|read-only" \
   "$(PATH="$STUBDIR:$PATH" STUB_ARGV_LOG="$SANDBOX/argv.log" bash "$DIR/bin/codex-relay.sh" \
-       --task "$SANDBOX/stub-task.md" --model gpt-5.6-sol --effort low --sandbox read-only >/dev/null 2>&1
+       --task "$SANDBOX/stub-task.md" --model "$CX_HAIKU" --effort low --sandbox read-only >/dev/null 2>&1
      "$NODE" -e '
        const a=require("fs").readFileSync(process.argv[1],"utf8").trim().split("\n");
        const at=(f)=>a[a.indexOf(f)+1];
@@ -867,7 +902,7 @@ assert "wrapper passes model/effort/sandbox through" "gpt-5.6-sol|low|read-only"
 printf 'SPAWNCHILD please\n' > "$SANDBOX/stub-child.md"
 rm -f "$SANDBOX/child.pid"
 LIFE_OUT="$(PATH="$STUBDIR:$PATH" STUB_CHILD_PID="$SANDBOX/child.pid" bash "$DIR/bin/codex-relay.sh" \
-  --task "$SANDBOX/stub-child.md" --model gpt-5.6-sol --effort low --timeout 2 2>/dev/null)"
+  --task "$SANDBOX/stub-child.md" --model "$CX_HAIKU" --effort low --timeout 2 2>/dev/null)"
 CHILD="$(cat "$SANDBOX/child.pid" 2>/dev/null)"
 # A worker that never started would make the orphan check vacuously pass, so
 # require evidence that there WAS a descendant, and that the run really timed out.
@@ -887,7 +922,7 @@ assert "...emitting exactly one JSON object" "1" \
 printf 'HANG please\n' > "$SANDBOX/stub-hang.md"
 rm -f "$SANDBOX/hang.pid"
 PATH="$STUBDIR:$PATH" STUB_SELF_PID="$SANDBOX/hang.pid" bash "$DIR/bin/codex-relay.sh" \
-  --task "$SANDBOX/stub-hang.md" --model gpt-5.6-sol --effort low --timeout 60 >"$SANDBOX/hang.json" 2>/dev/null &
+  --task "$SANDBOX/stub-hang.md" --model "$CX_HAIKU" --effort low --timeout 60 >"$SANDBOX/hang.json" 2>/dev/null &
 WRAP=$!
 # Wait for the worker to actually exist rather than assuming a fixed sleep is
 # enough — a worker that never started made this test vacuously pass.
@@ -926,14 +961,14 @@ printf 'GRACECHILD please\n' > "$SANDBOX/stub-grace.md"
 rm -f "$SANDBOX/grace.done" "$SANDBOX/child.pid"
 PATH="$STUBDIR:$PATH" STUB_CHILD_PID="$SANDBOX/child.pid" STUB_GRACE_FILE="$SANDBOX/grace.done" \
   bash "$DIR/bin/codex-relay.sh" --task "$SANDBOX/stub-grace.md" \
-  --model gpt-5.6-sol --effort low --timeout 2 >/dev/null 2>&1
+  --model "$CX_HAIKU" --effort low --timeout 2 >/dev/null 2>&1
 assert "a descendant gets its TERM grace to clean up" "done" \
   "$(cat "$SANDBOX/grace.done" 2>/dev/null || echo MISSING)"
 
 printf 'HANG please\n' > "$SANDBOX/stub-cancel2.md"
 rm -f "$SANDBOX/hang2.pid"
 PATH="$STUBDIR:$PATH" STUB_SELF_PID="$SANDBOX/hang2.pid" bash "$DIR/bin/codex-relay.sh" \
-  --task "$SANDBOX/stub-cancel2.md" --model gpt-5.6-sol --effort low --timeout 60 \
+  --task "$SANDBOX/stub-cancel2.md" --model "$CX_HAIKU" --effort low --timeout 60 \
   >"$SANDBOX/cancel2.json" 2>/dev/null &
 W2=$!
 for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$SANDBOX/hang2.pid" ] && break; sleep 0.5; done
@@ -986,7 +1021,7 @@ printf 'EXITGRACE please\n' > "$SANDBOX/stub-exitgrace.md"
 rm -f "$SANDBOX/exitgrace.done" "$SANDBOX/child.pid"
 PATH="$STUBDIR:$PATH" STUB_CHILD_PID="$SANDBOX/child.pid" STUB_GRACE_FILE="$SANDBOX/exitgrace.done" \
   bash "$DIR/bin/codex-relay.sh" --task "$SANDBOX/stub-exitgrace.md" \
-  --model gpt-5.6-sol --effort low --timeout 30 >/dev/null 2>&1
+  --model "$CX_HAIKU" --effort low --timeout 30 >/dev/null 2>&1
 assert "a completed leader's child still gets grace" "done" \
   "$(cat "$SANDBOX/exitgrace.done" 2>/dev/null || echo MISSING)"
 
@@ -996,7 +1031,7 @@ assert "a completed leader's child still gets grace" "done" \
 PSSTUB="$SANDBOX/psstub"; mkdir -p "$PSSTUB"
 printf '#!/usr/bin/env bash\nexit 1\n' > "$PSSTUB/ps"; chmod +x "$PSSTUB/ps"
 PSOUT="$(PATH="$PSSTUB:$STUBDIR:$PATH" bash "$DIR/bin/codex-relay.sh" \
-  --task "$SANDBOX/stub-task.md" --model gpt-5.6-sol --effort low --timeout 30 2>/dev/null)"
+  --task "$SANDBOX/stub-task.md" --model "$CX_HAIKU" --effort low --timeout 30 2>/dev/null)"
 assert "uninspectable group fails closed as unknown" "yes" \
   "$(printf '%s' "$PSOUT" | "$NODE" -e '
     let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{
@@ -1007,7 +1042,7 @@ assert "uninspectable group fails closed as unknown" "yes" \
 # ...and the inverse: an ordinary clean run must report teardown clean, or the
 # fail-closed rule above would make every success look suspect.
 CLEANOUT="$(PATH="$STUBDIR:$PATH" bash "$DIR/bin/codex-relay.sh" \
-  --task "$SANDBOX/stub-task.md" --model gpt-5.6-sol --effort low --timeout 30 2>/dev/null)"
+  --task "$SANDBOX/stub-task.md" --model "$CX_HAIKU" --effort low --timeout 30 2>/dev/null)"
 assert "an ordinary successful run is teardown clean" "yes" \
   "$(printf '%s' "$CLEANOUT" | "$NODE" -e '
     let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{
@@ -1094,10 +1129,14 @@ check "missing agy availability denies direct relay" DENY \
 # The snapshot and clock are both injected: tests never touch a real install's
 # usage.json and do not depend on wall time.
 USAGE="$SANDBOX/usage.json"
+# Spill is a switch the owner may turn off, so these cases pin it on or off in
+# their own copies instead of depending on the live policy.
+SPILL_ON="$SANDBOX/spill-on.json"; SPILL_OFF="$SANDBOX/spill-off.json"
+"$NODE" -e 'const fs=require("fs");const [,src,on,off]=process.argv;const p=JSON.parse(fs.readFileSync(src,"utf8"));for(const [f,v] of [[on,true],[off,false]]){p.agy.usageSpill.enabled=v;fs.writeFileSync(f,JSON.stringify(p));}' "$DIR/policy.json" "$SPILL_ON" "$SPILL_OFF"
 auto_agent() { # <snapshot-json-or-empty> <description> <prompt>
   [ -n "$1" ] && printf '%s' "$1" > "$USAGE" || rm -f "$USAGE"
   printf '%s' "$(agent $S_AGY "\"subagent_type\":\"general-purpose\",\"description\":\"$2\",\"prompt\":\"$3\"")" \
-    | env MODEL_POLICY_USAGE_SNAPSHOT="$USAGE" MODEL_POLICY_NOW=1000 sh "$RUN" "$GATE" 2>/dev/null \
+    | env MODEL_POLICY_POLICY="${SPILL_POLICY_FILE:-$SPILL_ON}" MODEL_POLICY_USAGE_SNAPSHOT="$USAGE" MODEL_POLICY_NOW=1000 sh "$RUN" "$GATE" 2>/dev/null \
     | "$NODE" -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(JSON.parse(s).hookSpecificOutput.updatedInput.subagent_type)}catch{process.stdout.write("NOOP")}})'
 }
 # `agent` above emits its own JSON only when piped through the gate, so build these
@@ -1105,11 +1144,13 @@ auto_agent() { # <snapshot-json-or-empty> <description> <prompt>
 spill() { # <snapshot-json-or-empty> <description> <prompt> [session]
   [ -n "$1" ] && printf '%s' "$1" > "$USAGE" || rm -f "$USAGE"
   "$NODE" -e 'process.stdout.write(JSON.stringify({session_id:process.argv[1],tool_use_id:"u",hook_event_name:"PreToolUse",tool_name:"Agent",tool_input:{subagent_type:"general-purpose",description:process.argv[2],prompt:process.argv[3]}}))' "${4:-$S_AGY}" "$2" "$3" \
-    | env MODEL_POLICY_USAGE_SNAPSHOT="$USAGE" MODEL_POLICY_NOW=1000 sh "$RUN" "$GATE" 2>/dev/null \
+    | env MODEL_POLICY_POLICY="${SPILL_POLICY_FILE:-$SPILL_ON}" MODEL_POLICY_USAGE_SNAPSHOT="$USAGE" MODEL_POLICY_NOW=1000 sh "$RUN" "$GATE" 2>/dev/null \
     | "$NODE" -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(JSON.parse(s).hookSpecificOutput.updatedInput.subagent_type)}catch{process.stdout.write("NOOP")}})'
 }
 assert "fresh five-hour usage spills sonnet" agy "$(spill '{"five_hour_pct":80,"ts":999}' "review" "review the parser")"
 assert "fresh seven-day usage spills opus" agy "$(spill '{"seven_day_pct":95,"ts":999}' "debug it" "debug the regression")"
+assert "disabled spill keeps the task on Claude" general-purpose \
+  "$(SPILL_POLICY_FILE="$SPILL_OFF" spill '{"five_hour_pct":99,"ts":999}' "review" "review the parser")"
 assert "stale usage does not spill" general-purpose "$(spill '{"five_hour_pct":99,"ts":1}' "review" "review the parser")"
 assert "missing usage does not spill" general-purpose "$(spill '' "review" "review the parser")"
 assert "below threshold does not spill" general-purpose "$(spill '{"five_hour_pct":79,"seven_day_pct":94,"ts":999}' "review" "review the parser")"
@@ -1223,7 +1264,7 @@ done
 for bad in '{"five_hour_pct":"99","ts":999}' '{"five_hour_pct":"NaN","ts":999}' '{"five_hour_pct":101,"ts":999}' '{"five_hour_pct":-1,"ts":999}' '{"five_hour_pct":99,"ts":1001}'; do
   assert "invalid or future usage snapshot does not spill" general-purpose "$(spill "$bad" 'review' 'review the parser')"
 done
-assert "an explicit model does not usage-spill" NOOP "$(printf '%s' '{"session_id":"test-session-agy","tool_use_id":"u","hook_event_name":"PreToolUse","tool_name":"Agent","tool_input":{"subagent_type":"general-purpose","description":"review","prompt":"review the parser","model":"sonnet"}}' | env MODEL_POLICY_USAGE_SNAPSHOT="$USAGE" MODEL_POLICY_NOW=1000 sh "$RUN" "$GATE" 2>/dev/null | "$NODE" -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(s?"changed":"NOOP"))')"
+assert "an explicit model does not usage-spill" NOOP "$(printf '%s' '{"session_id":"test-session-agy","tool_use_id":"u","hook_event_name":"PreToolUse","tool_name":"Agent","tool_input":{"subagent_type":"general-purpose","description":"review","prompt":"review the parser","model":"sonnet"}}' | env MODEL_POLICY_POLICY="${SPILL_POLICY_FILE:-$SPILL_ON}" MODEL_POLICY_USAGE_SNAPSHOT="$USAGE" MODEL_POLICY_NOW=1000 sh "$RUN" "$GATE" 2>/dev/null | "$NODE" -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(s?"changed":"NOOP"))')"
 assert "[hard] does not usage-spill" general-purpose "$(spill '{"five_hour_pct":99,"ts":999}' '[hard] review' 'review the parser')"
 assert "[cheap] does not usage-spill" scout "$(spill '{"five_hour_pct":99,"ts":999}' '[cheap] review' 'review the parser')"
 
@@ -1236,7 +1277,7 @@ KEY_A="$("$NODE" -e 'const{createHash}=require("crypto"),fs=require("fs");proces
 KEY_B="$("$NODE" -e 'const{createHash}=require("crypto"),fs=require("fs");process.stdout.write(createHash("sha1").update(fs.realpathSync(process.argv[1])).digest("hex").slice(0,12))' "$CONFIG_B")"
 assert "per-account usage writes separate snapshot files" yes "$([ -f "$DIR/usage-$KEY_A.json" ] && [ -f "$DIR/usage-$KEY_B.json" ] && echo yes || echo no)"
 ACCOUNT_NOW="$(date +%s)"
-ACCOUNT_SPILL() { "$NODE" -e 'process.stdout.write(JSON.stringify({session_id:"test-session-agy",tool_use_id:"u",hook_event_name:"PreToolUse",tool_name:"Agent",tool_input:{subagent_type:"general-purpose",description:"review",prompt:"review the parser"}}))' | env CLAUDE_CONFIG_DIR="$1" MODEL_POLICY_NOW="$ACCOUNT_NOW" sh "$RUN" "$GATE" 2>/dev/null | "$NODE" -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(JSON.parse(s).hookSpecificOutput.updatedInput.subagent_type)}catch{process.stdout.write("general-purpose")}})'; }
+ACCOUNT_SPILL() { "$NODE" -e 'process.stdout.write(JSON.stringify({session_id:"test-session-agy",tool_use_id:"u",hook_event_name:"PreToolUse",tool_name:"Agent",tool_input:{subagent_type:"general-purpose",description:"review",prompt:"review the parser"}}))' | env MODEL_POLICY_POLICY="$SPILL_ON" CLAUDE_CONFIG_DIR="$1" MODEL_POLICY_NOW="$ACCOUNT_NOW" sh "$RUN" "$GATE" 2>/dev/null | "$NODE" -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(JSON.parse(s).hookSpecificOutput.updatedInput.subagent_type)}catch{process.stdout.write("general-purpose")}})'; }
 assert "account A reads only its high-usage snapshot" agy "$(ACCOUNT_SPILL "$CONFIG_A")"
 assert "account B reads only its low-usage snapshot" general-purpose "$(ACCOUNT_SPILL "$CONFIG_B")"
 rm -f "$DIR/usage-$KEY_A.json" "$DIR/usage-$KEY_B.json"

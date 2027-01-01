@@ -99,6 +99,10 @@ low `prompt_sha` match rate on recent rows means those texts have diverged and t
 not working; say so rather than quietly leaning on the fingerprint. Only genuinely unmatched
 Agent-tool rows count as a drop worth worrying about; a high drop rate *there* means keys are
 not lining up and every downstream number is suspect.
+- **`usage` is inflated on `complete` rows without `usage_v: 2`** (written before 2027-01-01): each
+  message was counted once per transcript line, about 1.95x for opus and 1.7x for sonnet. Recompute
+  those from the transcript, one usage per message id, or scale them; never mix them raw with v2
+  rows. Their `looks_failed` is also blind wherever `tail` is empty.
 - `event: "error"` rows mean the policy produced a tier outside `tierOrder` — a config typo. Report
   these first; routing was skipped entirely for those spawns.
 - If a ledger from another machine is available, accept multiple paths and pool them.
