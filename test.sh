@@ -1097,6 +1097,52 @@ assert "explicit model still gets its tier's effort" "fable/medium" \
   "$(MP_LIB="file://$DIR/hooks/lib.mjs" "$NODE" "$SANDBOX/effort-fill.mjs")"
 
 echo
+echo "== Usage guards: log only =="
+GUARD="$DIR/hooks/guard.mjs"
+wait_of() { "$NODE" --input-type=module -e 'const {waitEstimate}=await import(process.argv[1]);process.stdout.write(String(waitEstimate(process.argv[2])))' "file://$GUARD" "$1"; }
+assert "plain sleep"                       170      "$(wait_of 'sleep 170; tail log')"
+assert "minutes are converted"             300      "$(wait_of 'sleep 5m')"
+assert "a counted loop multiplies"         170      "$(wait_of 'for i in $(seq 34); do grep -q done log && break; sleep 5; done; tail log')"
+assert "a brace range multiplies"          100      "$(wait_of 'for i in {1..10}; do sleep 10; done')"
+assert "until loop has no readable end"    Infinity "$(wait_of 'until [ -f done ]; do sleep 5; done')"
+assert "gh watch has no readable end"      Infinity "$(wait_of 'gh pr checks 12 --watch')"
+assert "quoted sleep is not a wait"        0        "$(wait_of 'grep -n "sleep 300" file')"
+assert "heredoc text is not a wait"        0        "$(wait_of "$(printf 'cat > x <<EOF\nsleep 300\nEOF\necho ok')")"
+assert "a loop without sleep is not a wait" 0       "$(wait_of 'while read l; do echo "$l"; done < f')"
+
+GUARD_ROOT="$SANDBOX/guard proj"; GUARD_ID="a0123456789abcdef"
+mkdir -p "$GUARD_ROOT/gs/subagents"
+"$NODE" -e '
+  const fs=require("fs");const rows=[];
+  for(let i=0;i<160;i++) for(let k=0;k<2;k++) rows.push(JSON.stringify({type:"assistant",message:{model:"m",id:"msg_"+i,content:[]}}));
+  rows.push(JSON.stringify({type:"user",message:{content:[{type:"tool_result",content:"{\"id\":\"msg_quoted\"}"}]}}));
+  fs.writeFileSync(process.argv[1],rows.join("\n")+"\n");' "$GUARD_ROOT/gs/subagents/agent-$GUARD_ID.jsonl"
+guard_run() { # <tool> <tool_input-json> <agent_id> [policy] -> "<stdout>|<rows>|<last row fields>"
+  local out; rm -f "$SANDBOX/guard-ledger.jsonl"
+  out="$("$NODE" -e 'const [,tool,ti,agent,ts]=process.argv;process.stdout.write(JSON.stringify({session_id:"gs",transcript_path:ts,hook_event_name:"PreToolUse",tool_name:tool,tool_input:JSON.parse(ti),...(agent?{agent_id:agent,agent_type:"worker"}:{})}))' "$1" "$2" "$3" "$GUARD_ROOT/gs.jsonl" \
+    | env MODEL_POLICY_LEDGER="$SANDBOX/guard-ledger.jsonl" MODEL_POLICY_POLICY="${4:-$GUARD_ON}" sh "$RUN" "$GUARD" 2>&1)"
+  printf '%s|' "$out"
+  "$NODE" -e 'let l=[];try{l=require("fs").readFileSync(process.argv[1],"utf8").trim().split("\n").map(JSON.parse)}catch{};const r=l.pop();process.stdout.write(r?[r.event,r.action,r.guard,r.steps??r.seconds].join(" "):"none")' "$SANDBOX/guard-ledger.jsonl"
+}
+GUARD_ON="$SANDBOX/guard-on.json"; GUARD_OFF="$SANDBOX/guard-off.json"
+"$NODE" -e 'const fs=require("fs");const [,src,on,off]=process.argv;const p=JSON.parse(fs.readFileSync(src,"utf8"));for(const [f,v] of [[on,true],[off,false]]){p.usageGuards={enabled:v,maxSteps:150,waitSeconds:120};fs.writeFileSync(f,JSON.stringify(p));}' "$DIR/policy.json" "$GUARD_ON" "$GUARD_OFF"
+MSG="{\"to\":\"$GUARD_ID\",\"message\":\"next task\",\"summary\":\"s\"}"
+LONG='{"command":"sleep 170","timeout":178000}'
+assert "message to a long agent is logged, silently"  "|guard logged steps 160"  "$(guard_run SendMessage "$MSG" '')"
+assert "message to another session is ignored"        "|none" "$(guard_run SendMessage '{"to":"some-session","message":"hi"}' '')"
+assert "message to an unknown agent is ignored"       "|none" "$(guard_run SendMessage '{"to":"affffffffffffffff","message":"hi"}' '')"
+assert "an agent's long wait is logged, silently"     "|guard logged wait 170"   "$(guard_run Bash "$LONG" a1)"
+assert "the main chat's wait is not logged"           "|none" "$(guard_run Bash "$LONG" '')"
+assert "an agent's short wait is not logged"          "|none" "$(guard_run Bash '{"command":"sleep 20"}' a1)"
+assert "the timeout caps an endless foreground loop"  "|guard logged wait 300"   "$(guard_run Bash '{"command":"until [ -f x ]; do sleep 5; done","timeout":300000}' a1)"
+assert "an endless background loop has null seconds"  "|guard logged wait "      "$(guard_run Bash '{"command":"until [ -f x ]; do sleep 5; done","run_in_background":true}' a1)"
+assert "disabled guards log nothing"                  "|none" "$(guard_run Bash "$LONG" a1 "$GUARD_OFF")"
+MERGE_G="$SANDBOX/merge-guard"; mkdir -p "$MERGE_G"; printf '{}' > "$MERGE_G/settings.json"
+"$NODE" "$DIR/install-merge.mjs" "$MERGE_G" "$DIR/hooks" >/dev/null 2>&1
+assert "installer registers the guard once" "Bash|SendMessage" \
+  "$("$NODE" "$DIR/install-merge.mjs" "$MERGE_G" "$DIR/hooks" >/dev/null 2>&1; "$NODE" -e 'const s=require(process.argv[1]);process.stdout.write(s.hooks.PreToolUse.filter(g=>g.hooks.some(h=>h.command.includes("guard.mjs"))).map(g=>g.matcher).join(","))' "$MERGE_G/settings.json")"
+
+echo
 echo "== Antigravity offload: routing, usage spill and wrapper guards =="
 S_AGY="test-session-agy"
 printf '{"model":"opus","via":"sessionstart","agents":["scout","worker","architect","codex","agy"],"agy_available":true}' > "$SESS/$S_AGY.json"

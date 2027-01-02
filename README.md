@@ -362,6 +362,7 @@ hooks/
   run.sh      launcher; resolves node explicitly
   brief.mjs   SessionStart  — record session model, brief Claude on the tiers
   gate.mjs    PreToolUse    — route Agent/Workflow calls; lock down agy relay tools and grants
+  guard.mjs   PreToolUse    — log only: long waits, and messages to agents with very long histories
   log.mjs     SubagentStop  — record real token usage, outcome, and actual model
   lib.mjs     tier resolution, clamps, script rewriting, ledger
 agents/       scout.md, worker.md, architect.md — model + effort together
