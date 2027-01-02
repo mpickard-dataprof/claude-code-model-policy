@@ -20,6 +20,7 @@ const RUNNER = join(hooksDir, 'run.sh');
 const WANTED = [
   ['SessionStart', null, join(hooksDir, 'brief.mjs')],
   ['PreToolUse', 'Agent|Workflow|Bash', join(hooksDir, 'gate.mjs')],
+  ['PreToolUse', 'Bash|SendMessage', join(hooksDir, 'guard.mjs')],
   ['SubagentStop', null, join(hooksDir, 'log.mjs')],
 ];
 
@@ -91,7 +92,7 @@ for (const [event, matcher, script] of WANTED) {
 }
 
 if (added === 0 && migrated === 0) {
-  console.log(`  = ${configDir}  already registered (${present}/3)`);
+  console.log(`  = ${configDir}  already registered (${present}/${WANTED.length})`);
   process.exit(0);
 }
 

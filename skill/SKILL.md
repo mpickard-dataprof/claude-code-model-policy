@@ -99,6 +99,10 @@ low `prompt_sha` match rate on recent rows means those texts have diverged and t
 not working; say so rather than quietly leaning on the fingerprint. Only genuinely unmatched
 Agent-tool rows count as a drop worth worrying about; a high drop rate *there* means keys are
 not lining up and every downstream number is suspect.
+  - `event: "guard"` — a call a future blocking guard would have stopped (`guard: steps` with
+    `steps`, or `guard: wait` with `seconds`, null meaning no readable end). Nothing was blocked.
+    Report counts, and judge a sample of `command`/`summary` for false positives before
+    recommending enforcement.
 - **`usage` is inflated on `complete` rows without `usage_v: 2`** (written before 2027-01-01): each
   message was counted once per transcript line, about 1.95x for opus and 1.7x for sonnet. Recompute
   those from the transcript, one usage per message id, or scale them; never mix them raw with v2

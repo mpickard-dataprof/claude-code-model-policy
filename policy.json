@@ -204,6 +204,15 @@
     "denyThreshold": 6
   },
 
+  "usageGuards": {
+    "_comment1": "LOG ONLY (hooks/guard.mjs). Writes an event:guard ledger row; never blocks a call.",
+    "_comment2": "maxSteps: messages sent to an agent that already has this many steps.",
+    "_comment3": "waitSeconds: an agent's Bash command that may sit in sleep/watch this long.",
+    "enabled": true,
+    "maxSteps": 150,
+    "waitSeconds": 120
+  },
+
   "limits": {
     "ledgerMaxBytes": 52428800,
     "sessionTtlDays": 7

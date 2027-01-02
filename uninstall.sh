@@ -64,7 +64,7 @@ for d in "$HOME"/.claude*; do
         // Identify our hooks by the script FILENAMES we ship, not by the install
         // directory being named "model-policy" — the directory can be called
         // anything, and a name-based match silently misses those installs.
-        const OURS = ["hooks/gate.mjs", "hooks/brief.mjs", "hooks/log.mjs"];
+        const OURS = ["hooks/gate.mjs", "hooks/brief.mjs", "hooks/log.mjs", "hooks/guard.mjs"];
         matcher.hooks = matcher.hooks.filter((h) => {
           const c = String(h.command || "").replace(/\\/g, "/");
           if (!OURS.some((f) => c.includes(f))) return true;
